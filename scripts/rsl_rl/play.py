@@ -368,14 +368,19 @@ def main():
         # 初始化高度命令：从环境配置读取默认值，确保与环境一致
         default_height = getattr(env_cfg, "default_height_cmd", 0.24)
         if hasattr(env.unwrapped, "height_cmd"):
+            # Tasks that define a keyboard height range start at the configured
+            # default stance instead of a randomly sampled command.
+            if hasattr(env_cfg, "keyboard_height_range"):
+                env.unwrapped.height_cmd[:] = default_height
             # 使用环境当前的 height_cmd 值（可能已经在环境初始化时设置好了）
             current_env_height = float(env.unwrapped.height_cmd[0].item())
             # 优先使用环境当前值，其次使用配置值
             initial_height = current_env_height if current_env_height > 0.0 else default_height
-            
+
             controller.set_default_height(initial_height)
             controller.set_current_height(initial_height)
-            controller.set_height_range([0.15, 0.55])  # 高度范围限制
+            keyboard_height_range = getattr(env_cfg, "keyboard_height_range", [0.15, 0.55])
+            controller.set_height_range(keyboard_height_range)
             print(f"[INFO] 初始高度命令: {initial_height:.3f} (从环境读取: {current_env_height:.3f}, 配置默认: {default_height:.3f})")
         else:
             print("[WARNING] 环境没有height_cmd属性，无法设置高度控制")

@@ -195,6 +195,31 @@ class Wheelbipe25v3BaseEnvCfg(DirectRLEnvCfg):
     num_privileged_obs_hist = 1
     num_single_obs = 28
     num_single_privileged_obs = 32
+    # Joint / body name patterns used to derive reward and observation indices.
+    # The defaults preserve the Wheelbipe naming; other robots can override them.
+    legs_front_name: tuple[str, ...] = (".*_front1_joint",)
+    legs_rear_name: tuple[str, ...] = (".*_rear1_joint",)
+    front1_name: tuple[str, ...] = (".*_front1_joint",)
+    rear1_name: tuple[str, ...] = (".*_rear1_joint",)
+    front2_name: tuple[str, ...] = (".*_front2_joint",)
+    front3_name: tuple[str, ...] = (".*_front3_joint",)
+    front4_name: tuple[str, ...] = (".*_front4_joint",)
+    rear2_name: tuple[str, ...] = (".*_rear2_joint",)
+    wheel_link_name: tuple[str, ...] = (".*_wheel_link",)
+    left_wheel_link_name: tuple[str, ...] = ("left_wheel_link",)
+    right_wheel_link_name: tuple[str, ...] = ("right_wheel_link",)
+    guide_link_name: tuple[str, ...] = (".*_guide_link",)
+    undesired_contact_link_names: tuple[str, ...] = (
+        "base_link",
+        ".*_rear1_link",
+        ".*_rear2_link",
+        ".*_front1_link",
+        ".*_front2_link",
+        ".*_front3_link",
+        ".*_front4_link",
+    )
+    desired_contact_link_names: tuple[str, ...] = (".*_wheel_link",)
+    reset_contact_link_names: tuple[str, ...] = ("base_link",)
     task_flag_obs_enabled: bool = False
     task_flag_obs_dim: int = 0
     play_height_scanner_debug_vis: bool = False

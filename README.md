@@ -342,3 +342,29 @@ This project uses or derives from the following open-source projects. We are gra
 - [HIMLoco](https://github.com/InternRobotics/HIMLoco)
 - [DreamWaQ](https://github.com/Manaro-Alpha/DreamWaQ)
 - [ddt_rl_isaacgym](https://github.com/DDTRobot/ddt_rl_isaacgym)
+
+
+### train
+```
+  conda activate /media/superchen/superrobot/envs/isaaclab
+cd /media/superchen/superrobot/SOUTH_TIGGER/wheeled-legged_RL
+  --------------------------------------
+  python scripts/rsl_rl/train.py \
+  --task=Robotics-Wheelleg-Flat-v0 \
+  --num_envs=512 \
+  --max_iterations=2000 \
+  --headless
+```
+### play
+```
+  python scripts/rsl_rl/play.py \
+  --task=Robotics-Wheelleg-Flat-Play-v0 \
+  --num_envs=1 \
+  --checkpoint=logs/rsl_rl/wheelleg_flat_direct/2026-12-03_16-05-23/model_499.pt \
+  --keyboard
+```
+### vmc_test
+```
+cd /media/superchen/superrobot/SOUTH_TIGGER/wheeled-legged_RL
+python scripts/test_vmc.py
+```

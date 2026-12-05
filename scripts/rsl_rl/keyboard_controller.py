@@ -80,8 +80,11 @@ class Se3KeyboardMobile(DeviceBase):
         self._create_key_bindings()
 
         # command buffers
-        # 非增量式控制：ws(速度)和ad(转向) - 按下时设置值，松开时归零
-        self._velocity_cmd = np.zeros(2)  # [v_x, omega_z] - 速度命令
+        # 非增量式控制：ws(速度)和ad(转向) - 按下时设置目标，松开时目标归零；
+        # _velocity_cmd 会按 ramp_rate 平滑逼近目标，避免 2 -> 0 的阶跃激励。
+        self._velocity_target = np.zeros(2)
+        self._velocity_cmd = np.zeros(2)  # [v_x, omega_z] - 实际下发命令
+        self.cmd_ramp_rate = float(cfg.cmd_ramp_rate)
         # 增量式控制：zx(高度) - 按下时累加，松开时保持
         self._height_delta = 0.0  # 高度增量
         self._current_height = 0.0  # 当前高度值（累积值）
@@ -124,6 +127,7 @@ class Se3KeyboardMobile(DeviceBase):
 
     def reset(self):
         """Reset all commands to zero."""
+        self._velocity_target = np.zeros(2)
         self._velocity_cmd = np.zeros(2)  # [v_x, omega_z]
         self._height_delta = 0.0
         self._current_height = self._default_height
@@ -235,11 +239,17 @@ class Se3KeyboardMobile(DeviceBase):
         Returns:
             dict: Command information with keys: v_x, v_y, omega_z, height
         """
+        # 速度/转向命令斜坡：避免 2 -> 0 阶跃造成轮子抖动
+        max_delta = self.cmd_ramp_rate * dt
+        for i in range(2):
+            diff = self._velocity_target[i] - self._velocity_cmd[i]
+            self._velocity_cmd[i] += max(-max_delta, min(max_delta, diff))
+
         # 处理高度增量式控制
         if abs(self._height_delta) > 0.001:
             self._current_height += self._height_delta * dt
             self._current_height = max(self._height_range[0], min(self._height_range[1], self._current_height))
-        
+
         # 应用命令到环境
         self._apply_commands_to_env()
         
@@ -280,15 +290,39 @@ class Se3KeyboardMobile(DeviceBase):
                         term.vel_command_b[:, 2].fill_(omega_z)
                         break
         else:
-            # Direct 模式：直接设置 command 属性
-            if hasattr(env_unwrapped, "command_generator") and hasattr(env_unwrapped.command_generator, "command"):
-                env_unwrapped.command_generator.command[:, 0].fill_(v_x)
-                env_unwrapped.command_generator.command[:, 1].fill_(v_y)
-                env_unwrapped.command_generator.command[:, 2].fill_(omega_z)
-            elif hasattr(env_unwrapped, "command"):
-                env_unwrapped.command[:, 0].fill_(v_x)
-                env_unwrapped.command[:, 1].fill_(v_y)
-                env_unwrapped.command[:, 2].fill_(omega_z)
+            # Direct 模式：直接覆盖命令生成器的内部状态。
+            # 注意：command 属性返回的就是 vel_command_b，但每步 compute() 会调用
+            # _update_command()，根据 standing / heading / special mode / 重采样
+            # 把 vel_command_b 改回 0 或随机值。键盘手动控制时必须同时关闭这些逻辑。
+            gen = getattr(env_unwrapped, "command_generator", None)
+            if gen is not None:
+                # 关闭 standing / heading 覆盖
+                for attr in ("is_standing_env", "is_heading_env"):
+                    tensor = getattr(gen, attr, None)
+                    if tensor is not None:
+                        tensor[:] = False
+                # 关闭 special mode（小陀螺/冲刺等），避免环境覆盖速度命令
+                special_mode_id = getattr(gen, "special_mode_id", None)
+                if special_mode_id is not None:
+                    special_mode_id[:] = -1
+                # 阻止周期性重采样，否则随机命令会覆盖键盘输入
+                time_left = getattr(gen, "time_left", None)
+                if time_left is not None:
+                    time_left[:] = 1.0e9
+                # 写入速度命令（vel_command_b 就是 command 属性）
+                vel_command_b = getattr(gen, "vel_command_b", None)
+                if vel_command_b is not None:
+                    vel_command_b[:, 0].fill_(v_x)
+                    vel_command_b[:, 1].fill_(v_y)
+                    vel_command_b[:, 2].fill_(omega_z)
+            # 同步环境里供观测/奖励使用的那份 command 副本。
+            # 该张量是在 env.step 的 inference_mode 中创建的 inference tensor，
+            # 必须在 inference_mode 内才能原地写入。
+            if hasattr(env_unwrapped, "command"):
+                with torch.inference_mode():
+                    env_unwrapped.command[:, 0].fill_(v_x)
+                    env_unwrapped.command[:, 1].fill_(v_y)
+                    env_unwrapped.command[:, 2].fill_(omega_z)
         
         # 设置高度命令到环境
         if is_manager_mode:
@@ -347,12 +381,12 @@ class Se3KeyboardMobile(DeviceBase):
             # 非增量式控制：W/S (速度) - 按下时设置值
             elif key_name in ["W", "S"]:
                 if key_name in self._VELOCITY_KEY_MAPPING:
-                    self._velocity_cmd[0] = self._VELOCITY_KEY_MAPPING[key_name]
+                    self._velocity_target[0] = self._VELOCITY_KEY_MAPPING[key_name]
                     self._pressed_keys.add(key_name)
             # 非增量式控制：A/D (转向) - 按下时设置值
             elif key_name in ["A", "D"]:
                 if key_name in self._VELOCITY_KEY_MAPPING:
-                    self._velocity_cmd[1] = self._VELOCITY_KEY_MAPPING[key_name]
+                    self._velocity_target[1] = self._VELOCITY_KEY_MAPPING[key_name]
                     self._pressed_keys.add(key_name)
             # 增量式控制：Z/X (高度) - 按下时设置增量
             elif key_name in ["Z", "X"]:
@@ -369,11 +403,11 @@ class Se3KeyboardMobile(DeviceBase):
             # 非增量式控制：W/S/A/D - 松开时归零
             if key_name in ["W", "S"]:
                 if key_name in self._pressed_keys:
-                    self._velocity_cmd[0] = 0.0
+                    self._velocity_target[0] = 0.0
                     self._pressed_keys.discard(key_name)
             elif key_name in ["A", "D"]:
                 if key_name in self._pressed_keys:
-                    self._velocity_cmd[1] = 0.0
+                    self._velocity_target[1] = 0.0
                     self._pressed_keys.discard(key_name)
             # 增量式控制：Z/X - 松开时保持当前值（增量设为0）
             elif key_name in ["Z", "X"]:
@@ -407,4 +441,6 @@ class Se3KeyboardMobileCfg(DeviceCfg):
     pos_sensitivity: float = 0.8  # sensitivity for forward/backward movement
     rot_sensitivity: float = 1.0  # sensitivity for rotation (yaw)
     height_sensitivity: float = 0.1  # sensitivity for height change
+    # Max command change per second: 2.0 m/s -> 0 in ~0.5 s with 4.0.
+    cmd_ramp_rate: float = 4.0
     class_type: type[DeviceBase] = Se3KeyboardMobile

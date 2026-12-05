@@ -2043,14 +2043,21 @@ class Wheelbipe25V3Env(DirectRLEnv):
         self._legs_inact_idx, _ = self.robot.find_joints(self.cfg.legs_inact_name)
         self._wheel_idx, _ =  self.robot.find_joints(self.cfg.wheel_name)
         self._actuate_idx = self._legs_act_idx + self._wheel_idx
-        self._legs_front_idx, _ = self.robot.find_joints(".*_front1_joint")
-        self._legs_rear_idx, _ = self.robot.find_joints(".*_rear1_joint")
-        self._front1_joint_idx, _ = self.robot.find_joints(".*_front1_joint")
-        self._rear1_joint_idx, _ = self.robot.find_joints(".*_rear1_joint")
-        self._front2_joint_idx, _ = self.robot.find_joints(".*_front2_joint")
-        self._front3_joint_idx, _ = self.robot.find_joints(".*_front3_joint")
-        self._front4_joint_idx, _ = self.robot.find_joints(".*_front4_joint")
-        self._rear2_joint_idx, _ = self.robot.find_joints(".*_rear2_joint")
+        self._legs_front_idx, _ = self.robot.find_joints(self.cfg.legs_front_name)
+        self._legs_rear_idx, _ = self.robot.find_joints(self.cfg.legs_rear_name)
+        self._front1_joint_idx, _ = self.robot.find_joints(self.cfg.front1_name)
+        self._rear1_joint_idx, _ = self.robot.find_joints(self.cfg.rear1_name)
+        self._front2_joint_idx, _ = self.robot.find_joints(self.cfg.front2_name)
+        # front3/front4 are optional for robots with a simpler linkage.
+        try:
+            self._front3_joint_idx, _ = self.robot.find_joints(self.cfg.front3_name)
+        except ValueError:
+            self._front3_joint_idx = []
+        try:
+            self._front4_joint_idx, _ = self.robot.find_joints(self.cfg.front4_name)
+        except ValueError:
+            self._front4_joint_idx = []
+        self._rear2_joint_idx, _ = self.robot.find_joints(self.cfg.rear2_name)
         self.reorder_reset_joint_idx = self._front1_joint_idx+self._rear1_joint_idx+self._front2_joint_idx+self._front3_joint_idx+self._front4_joint_idx+self._rear2_joint_idx
         self._deviation_joint_idx = self._front1_joint_idx+self._rear1_joint_idx
         self._left_right_leg_joint_pair_idx = self._get_left_right_leg_joint_pair_indices()
@@ -2088,26 +2095,29 @@ class Wheelbipe25V3Env(DirectRLEnv):
             print("[NS Version] Spring system disabled.")
 
         try:
-            self._left_wheel_link_idx, _ = self.robot.find_bodies("left_wheel_link")
+            self._left_wheel_link_idx, _ = self.robot.find_bodies(self.cfg.left_wheel_link_name)
         except Exception:
             self._left_wheel_link_idx = []
         try:
-            self._right_wheel_link_idx, _ = self.robot.find_bodies("right_wheel_link")
+            self._right_wheel_link_idx, _ = self.robot.find_bodies(self.cfg.right_wheel_link_name)
         except Exception:
             self._right_wheel_link_idx = []
 
         # initial link idx
-        self._wheel_link_idx,_ = self.robot.find_bodies(".*_wheel_link")
+        self._wheel_link_idx, _ = self.robot.find_bodies(self.cfg.wheel_link_name)
         try:
-            self._guide_link_idx, _ = self.robot.find_bodies(".*_guide_link")
+            self._guide_link_idx, _ = self.robot.find_bodies(self.cfg.guide_link_name)
         except Exception:
             self._guide_link_idx = []
-        self._undesired_contact_link_idx = self._find_contact_sensor_indices([
-            "base_link", ".*_rear1_link", ".*_rear2_link",
-            ".*_front1_link", ".*_front2_link", ".*_front3_link", ".*_front4_link"
-        ])
-        self._desired_contact_link_idx = self._find_contact_sensor_indices([".*_wheel_link"])
-        self._reset_contact_link_idx = self._find_contact_sensor_indices(["base_link"])
+        self._undesired_contact_link_idx = self._find_contact_sensor_indices(
+            list(self.cfg.undesired_contact_link_names)
+        )
+        self._desired_contact_link_idx = self._find_contact_sensor_indices(
+            list(self.cfg.desired_contact_link_names)
+        )
+        self._reset_contact_link_idx = self._find_contact_sensor_indices(
+            list(self.cfg.reset_contact_link_names)
+        )
 
         # initial material index
         # material shape mapping & cached randomize params (built once)
