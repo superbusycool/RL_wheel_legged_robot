@@ -33,3 +33,27 @@ gym.register(
         ),
     },
 )
+
+gym.register(
+    id="Robotics-Wheelleg-MultiSkill-v0",
+    entry_point=f"{__name__}.env:WheellegEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:WheellegMultiSkillEnvCfg",
+        "rsl_rl_cfg_entry_point": (
+            "agent_tasks.direct.wheelbipe.agents.rsl_rl_ppo_cfg:WheellegFlatPPORunnerCfg"
+        ),
+    },
+)
+
+gym.register(
+    id="Robotics-Wheelleg-MultiSkill-Play-v0",
+    entry_point=f"{__name__}.env:WheellegEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg:WheellegMultiSkillPlayEnvCfg",
+        "rsl_rl_cfg_entry_point": (
+            "agent_tasks.direct.wheelbipe.agents.rsl_rl_ppo_cfg:WheellegFlatPPORunnerCfg"
+        ),
+    },
+)

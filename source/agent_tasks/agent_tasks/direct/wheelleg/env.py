@@ -34,7 +34,7 @@ from isaaclab.utils.buffers import DelayBuffer, CircularBuffer, TimestampedBuffe
 from isaaclab.utils.warp import raycast_mesh
 
 from agent_tasks.direct.wheelleg.env_cfg import WheellegFlatEnvCfg
-from agent_tasks.direct.wheelbipe.state_machines import WheelbipeStateMachineManager
+from agent_tasks.direct.wheelleg.state_machines import WheellegStateMachineManager
 from agent_tasks.manager.mdp.terrain import TerrainTaskManager
 
 
@@ -1911,6 +1911,11 @@ class WheellegEnv(DirectRLEnv):
         )
         if not enabled:
             return torch.zeros(self.num_envs, 0, dtype=torch.float, device=self.device)
+        manager_obs = getattr(self.state_machine_manager, "get_ctrl_mode_obs", None)
+        if manager_obs is not None:
+            obs = manager_obs(self)
+            if obs is not None:
+                return obs
         if not hasattr(self, "jump_takeoff_phase"):
             return torch.zeros(self.num_envs, 7, dtype=torch.float, device=self.device)
 
@@ -2046,13 +2051,9 @@ class WheellegEnv(DirectRLEnv):
         self._cached_wheel_kinematics_valid = True
         return root_quat_inv, wheel_pos_b, wheel_pos_heading_b, wheel_lin_vel_b, wheel_lin_vel_heading_b
 
-    def _build_state_machine_manager(self) -> WheelbipeStateMachineManager:
-        """Create the shared wheelbipe runtime state-machine stack.
-
-        Subclasses/tasks can override this to append or replace machines while
-        keeping the common hook surface unchanged.
-        """
-        return WheelbipeStateMachineManager.from_env(self)
+    def _build_state_machine_manager(self) -> WheellegStateMachineManager:
+        """Create the wheelleg-local spin/jump/airborne manager."""
+        return WheellegStateMachineManager.from_env(self)
 
     def request_jump_takeoff(self, env_ids: torch.Tensor | Sequence[int] | None = None) -> None:
         """Set the jump-takeoff request flag for selected environments."""
@@ -2066,6 +2067,50 @@ class WheellegEnv(DirectRLEnv):
         else:
             env_ids = env_ids.to(device=self.device, dtype=torch.long)
         self.jump_takeoff_request[env_ids] = True
+
+    def trigger_manual_jump(
+        self,
+        duration_steps: int | None = None,
+        jump_height: float | None = None,
+        env_ids: torch.Tensor | Sequence[int] | None = None,
+    ) -> tuple[bool, int]:
+        """Manually request one jump, e.g. from the keyboard Q key.
+
+        The trajectory peak is clamped to the configured peak range so a
+        keyboard default (0.70 m) cannot command an unreachable height for the
+        wheelleg robot.
+        """
+        if not hasattr(self, "jump_takeoff_request"):
+            return False, 0
+        machines = getattr(getattr(self, "state_machine_manager", None), "machines", ())
+        if not any(getattr(m, "name", None) == "jump_takeoff" for m in machines):
+            return False, 0
+        cfg = getattr(self.cfg, "jump_takeoff_state_machine_cfg", {}) or {}
+        traj = cfg.get("trajectory", {})
+        if jump_height is not None and isinstance(traj, dict):
+            peak = traj.get("peak_height", traj.get("peak_height_range", (0.30, 0.45)))
+            if isinstance(peak, (tuple, list)):
+                lo, hi = float(peak[0]), float(peak[1])
+            else:
+                lo = hi = float(peak)
+            h = max(lo, min(float(jump_height), hi))
+            traj["peak_height"] = h
+            traj["peak_height_range"] = (h, h)
+        self.request_jump_takeoff(env_ids)
+        # Latch a manual request that survives command resampling, which can
+        # clear ``jump_takeoff_request`` before the state machine sees it.
+        manual = getattr(self, "manual_jump_request", None)
+        if manual is not None:
+            if env_ids is None:
+                manual[:] = True
+            else:
+                ids = (
+                    env_ids
+                    if isinstance(env_ids, torch.Tensor)
+                    else torch.tensor(env_ids, dtype=torch.long, device=self.device)
+                )
+                manual[ids.to(device=self.device, dtype=torch.long)] = True
+        return True, int(duration_steps or 1)
 
     def _get_left_right_leg_joint_pair_indices(self) -> tuple[list[int], list[int]]:
         """Return matching left/right leg joint indices for symmetry rewards."""
@@ -2293,6 +2338,11 @@ class WheellegEnv(DirectRLEnv):
         self.airborne_current_duration = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.airborne_max_duration = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.jump_takeoff_request = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        # Manual (keyboard) jump request.  Kept separate from
+        # ``jump_takeoff_request`` because command resampling can clear the
+        # latter through ``_request_special_mode_jump_takeoff``; the manual flag
+        # is only consumed by the jump state machine on a successful entry.
+        self.manual_jump_request = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self.jump_takeoff_phase = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         self.jump_takeoff_phase_time = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.jump_takeoff_cooldown_time = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)

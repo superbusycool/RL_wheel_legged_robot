@@ -354,6 +354,13 @@ cd /media/superchen/superrobot/SOUTH_TIGGER/wheeled-legged_RL
   --num_envs=512 \
   --max_iterations=2000 \
   --headless
+  ----------------------------------------跳跃任务
+  python scripts/rsl_rl/train.py \
+  --task=Robotics-Wheelleg-MultiSkill-v0 \
+  --num_envs=1024 \
+  --max_iterations=5000 \
+  --run_name multiskill_v1 \
+  --headless
 ```
 ### play
 ```
@@ -361,6 +368,12 @@ cd /media/superchen/superrobot/SOUTH_TIGGER/wheeled-legged_RL
   --task=Robotics-Wheelleg-Flat-Play-v0 \
   --num_envs=1 \
   --checkpoint=logs/rsl_rl/wheelleg_flat_direct/2026-12-03_16-05-23/model_499.pt \
+  --keyboard
+  ----------------------------------------
+  python scripts/rsl_rl/play.py \
+  --task=Robotics-Wheelleg-MultiSkill-Play-v0 \
+  --num_envs=1 \
+  --checkpoint=logs/rsl_rl/wheelleg_flat_direct/<时间戳>_multiskill_v1/model_<N>.pt \
   --keyboard
 ```
 ### vmc_test

@@ -781,6 +781,173 @@ class WheellegFlatEnvCfg(WheellegFlatBaseEnvCfg):
 
 
 @configclass
+class WheellegMultiSkillEnvCfg(WheellegFlatEnvCfg):
+    """Superset task: flat movement + spin + jump + airborne landing."""
+
+    enable_state_machines = True
+    ctrl_mode_obs_enabled = True
+    ctrl_mode_obs_dim = 7
+    ctrl_mode_obs_layout = (
+        "normal",
+        "spin",
+        "jump",
+        "airborne",
+        "recover",
+        "height_target",
+        "state_time",
+    )
+    num_single_obs = 35
+    num_single_privileged_obs = 39
+    state_space = 39
+
+    spin_state_machine_cfg = dict(
+        enabled=True,
+        prob=0.15,
+        speed_range=(2.5 * torch.pi, 3.5 * torch.pi),
+    )
+    jump_takeoff_state_machine_cfg = dict(
+        enabled=True,
+        trigger=dict(
+            mode="random",
+            rate_per_s=0.30,
+            min_episode_time_s=0.10,
+            require_tracking=False,
+        ),
+        trajectory=dict(
+            enabled=True,
+            peak_height_range=(0.30, 0.45),
+            # Preload (crouch) before the explosive extension.  Without it the
+            # push command often starts from an already-extended walking pose
+            # and produces no stroke.
+            preload_time_s=0.15,
+            push_start_height=0.20,
+            release_height=0.30,
+            gravity=9.81,
+            tuck_start_height=0.30,
+            tuck_start_time_offset_s=0.05,
+            tuck_wheel_air_margin=0.03,
+            use_fixed_phase_duration=False,
+        ),
+        assist=dict(enabled=False),
+        # Reduce the vertical-velocity penalty while the jump machine is active.
+        reward_scales={"lin_vel_z": 0.1},
+        reward_additions={},
+        # PUSH-only shaping: reward upward velocity after the preload crouch.
+        push=dict(
+            reward_additions={
+                "jump_vel_z": {"type": "takeoff_vel_z", "max": 2.0},
+            }
+        ),
+        preload_height=0.14,
+        push_height=0.32,
+        tuck_height=0.20,
+        air_reset_prob=0.30,
+        air_reset_height=(0.24, 0.42),
+    )
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.rewards = OrderedDict(self.rewards)
+        # Spin needs a stronger yaw-rate tracking signal.
+        self.rewards["track_ang_vel_z"] = 0.8
+        self.rewards["track_ang_vel_z_square"] = -1.0
+        # Upward-velocity shaping added by the jump state machine during PUSH.
+        self.rewards["jump_vel_z"] = 0.5
+        # Landing-trajectory tracking shaping (airborne reward additions).
+        self.rewards["landing_height"] = 0.5
+        self.rewards["landing_vel_z"] = 0.5
+        # Enable the ported airborne machine for landing/retraction shaping.
+        self.airborne_state_machine_cfg = dict(self.airborne_state_machine_cfg)
+        self.airborne_state_machine_cfg["enabled"] = True
+        enter_cfg = dict(self.airborne_state_machine_cfg.get("enter", {}))
+        enter_cfg.setdefault("wheel_radius", 0.1)
+        # The wheelleg body is much lower than the wheelbipe: standing root
+        # height is ~0.17 m, so 0.30 m was unreachable and airborne never
+        # triggered.  Lower the entry threshold to match the extension range.
+        enter_cfg["body_height_threshold"] = 0.23
+        self.airborne_state_machine_cfg["enter"] = enter_cfg
+        # Do not clamp/override the jump height command while airborne: the
+        # jump machine already drives preload/push/tuck heights explicitly.
+        target_height_cfg = dict(self.airborne_state_machine_cfg.get("target_height", {}))
+        target_height_cfg["enabled"] = False
+        self.airborne_state_machine_cfg["target_height"] = target_height_cfg
+        # Landing trajectory: the upstream project's post-contact absorption,
+        # planned in root-z-above-ground (body height) units.  The reward
+        # reference is switched to the same metric while the trajectory runs.
+        # The wheelleg stands much lower than the wheelbipe (~0.15-0.17 m root
+        # height), so the landing target is lowered to 0.12 m; the trigger
+        # margin then requires the body to be above 0.14 m at contact, which
+        # leaves ~2-4 cm of leg stroke to absorb.
+        self.airborne_state_machine_cfg["landing_trajectory"] = dict(
+            enabled=True,
+            start_wheel_contact_duration_s=0.02,
+            target_height=0.12,
+            end_vel_z=0.0,
+            min_height_margin=0.02,
+            min_down_vel=0.2,
+            duration_s=0.30,
+            max_abs_acc=30.0,
+        )
+        # The trajectory is cleared as soon as airborne exits, so the exit
+        # contact timer must be at least as long as the trajectory duration.
+        exit_cfg = dict(self.airborne_state_machine_cfg.get("exit", {}))
+        exit_cfg["wheel_contact_duration_s"] = 0.30
+        self.airborne_state_machine_cfg["exit"] = exit_cfg
+        self.airborne_state_machine_cfg["reward_additions"] = dict(
+            landing_height={"type": "landing_traj_height_exp", "sigma": 0.01},
+            landing_vel_z={"type": "landing_traj_vel_z_exp", "sigma": 0.25},
+        )
+
+
+@configclass
+class WheellegMultiSkillPlayEnvCfg(WheellegMultiSkillEnvCfg):
+    """Play/evaluation config for the superset wheelleg task."""
+
+    play = True
+    episode_length_s = 20.0
+    play_keep_done_reset = True
+    events = None
+    curriculum = None
+    use_vmc_random_start = False
+    use_joint_vel_random_start = False
+    # Keep play deterministic: keyboard/command controls the motion; no
+    # random spin/jump/air reset.
+    spin_state_machine_cfg = dict(
+        enabled=True,
+        prob=0.0,
+        speed_range=(2.5 * torch.pi, 3.5 * torch.pi),
+    )
+    jump_takeoff_state_machine_cfg = dict(
+        enabled=True,
+        trigger=dict(mode="flag", min_episode_time_s=0.0),
+        # Must stay enabled: the training superset task uses the trajectory
+        # phase machine, and the policy observation feeds ``jump_takeoff_ref_phase``
+        # (normalized 0..1) only when this is True.  Disabling it here would both
+        # stop the Q key phase transition and change the observation layout.
+        trajectory=dict(
+            enabled=True,
+            peak_height_range=(0.30, 0.45),
+            preload_time_s=0.15,
+            push_start_height=0.20,
+            release_height=0.30,
+            gravity=9.81,
+            tuck_start_height=0.30,
+            tuck_start_time_offset_s=0.05,
+            tuck_wheel_air_margin=0.03,
+            use_fixed_phase_duration=False,
+        ),
+        assist=dict(enabled=False),
+        reward_scales={},
+        reward_additions={},
+        preload_height=0.14,
+        push_height=0.32,
+        tuck_height=0.20,
+        air_reset_prob=0.0,
+        air_reset_height=(0.24, 0.42),
+    )
+
+
+@configclass
 class WheellegFlatPlayEnvCfg(WheellegFlatEnvCfg):
     """Play/evaluation config for the same flat task."""
 
