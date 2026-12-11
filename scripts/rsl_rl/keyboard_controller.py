@@ -89,7 +89,7 @@ class Se3KeyboardMobile(DeviceBase):
         self._height_delta = 0.0  # 高度增量
         self._current_height = 0.0  # 当前高度值（累积值）
         self._default_height = 0.0  # 默认高度值
-        self._height_range = [0.15, 0.55]  # 高度范围限制
+        self._height_range = [0.15, 0.30]  # 高度范围限制
 
         # 按键状态跟踪（用于非增量式控制）
         self._pressed_keys = set()
@@ -442,5 +442,5 @@ class Se3KeyboardMobileCfg(DeviceCfg):
     rot_sensitivity: float = 1.0  # sensitivity for rotation (yaw)
     height_sensitivity: float = 0.1  # sensitivity for height change
     # Max command change per second: 2.0 m/s -> 0 in ~0.5 s with 4.0.
-    cmd_ramp_rate: float = 4.0
+    cmd_ramp_rate: float = 30.0
     class_type: type[DeviceBase] = Se3KeyboardMobile

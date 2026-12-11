@@ -343,8 +343,9 @@ def main():
         # 硬编码速度和角速度灵敏度
         keyboard_config = Se3KeyboardMobileCfg(
             pos_sensitivity=2.0,      # 前后移动速度 (m/s)
-            rot_sensitivity=2.0,     # 旋转角速度 (rad/s，约180度/秒)
-            height_sensitivity=0.2,   # 高度增量灵敏度
+            rot_sensitivity=4.0,     # 旋转角速度 (rad/s，约180度/秒)
+            height_sensitivity=5.0,   # 高度增量灵敏度
+            cmd_ramp_rate=50.0,   # 0 -> 2 m/s 约 0.067 s
         )
         controller = Se3KeyboardMobile(keyboard_config)
 

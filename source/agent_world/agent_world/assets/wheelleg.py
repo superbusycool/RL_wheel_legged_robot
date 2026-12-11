@@ -89,7 +89,7 @@ Wheelleg_CFG = ArticulationCfg(
             joint_names_expr=LEGS_ACT_JOINT_NAMES,
             stiffness=60.0,
             damping=2.0,
-            effort_limit=40.0,
+            effort_limit=30.0,
             velocity_limit=17.0,
             armature=DM8009_ARMATURE,
         ),
@@ -104,7 +104,7 @@ Wheelleg_CFG = ArticulationCfg(
         "wheel": IdealPDActuatorCfg(
             joint_names_expr=WHEEL_JOINT_NAMES,
             stiffness=0.0,
-            damping=0.2,
+            damping=0.5,
             effort_limit=10.0,
             velocity_limit=100.0,
             armature=0.0,

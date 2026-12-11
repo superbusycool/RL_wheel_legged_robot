@@ -495,15 +495,14 @@ class WheellegEnv(DirectRLEnv):
 
     def _get_height_measure_wheel_radius(self) -> float:
         """Return the wheel radius used to align leg-length height with body height commands."""
-        airborne_cfg = getattr(self.cfg, "airborne_state_machine_cfg", {})
-        enter_cfg = airborne_cfg.get("enter", {})
-        if "wheel_radius" in enter_cfg:
-            return float(enter_cfg["wheel_radius"])
+        wheel_radius = getattr(self.cfg, "vmc_wheel_radius", None)
+        if wheel_radius is not None:
+            return float(wheel_radius)
 
         wheel_radius = getattr(self, "wheel_radius", None)
         if wheel_radius is not None:
             return float(wheel_radius)
-        return 0.05
+        return 0.1
 
     def _get_leg_length_height(self, wheel_pos_b: torch.Tensor) -> torch.Tensor:
         """Return the average body-to-wheel-joint-center length."""
@@ -936,25 +935,9 @@ class WheellegEnv(DirectRLEnv):
             dim=-1,
         )
 
-    def _update_height_reward_airborne_state(self) -> None:
+    def _update_state_machine_observation_state(self) -> None:
         """Update runtime state machines that depend on the latest observations."""
         self.state_machine_manager.on_observation_step(self)
-
-    def _get_wheel_forward_spatial_height_diffs_raw(self) -> torch.Tensor:
-        """Return per-wheel height deltas between the forward probe and the current wheel ground scan."""
-        if self._cached_wheel_forward_spatial_height_diffs is not None:
-            return self._cached_wheel_forward_spatial_height_diffs
-        query_points_w, hit_points_w = self._get_wheel_forward_scan_points()
-        if query_points_w is None or hit_points_w is None:
-            self._cached_wheel_forward_spatial_height_diffs = torch.zeros(
-                self.num_envs, 0, dtype=torch.float, device=self.device
-            )
-            return self._cached_wheel_forward_spatial_height_diffs
-
-        current_ground_z = self._get_current_wheel_ground_z_raw()
-        forward_ground_z = hit_points_w[:, :, 2]
-        self._cached_wheel_forward_spatial_height_diffs = forward_ground_z - current_ground_z
-        return self._cached_wheel_forward_spatial_height_diffs
 
     def _get_wheel_forward_temporal_height_diffs_raw(self) -> torch.Tensor:
         """Return per-wheel forward-scan height deltas against the previous control step."""
@@ -1467,7 +1450,7 @@ class WheellegEnv(DirectRLEnv):
             default_height = float(getattr(self.cfg, "default_height_cmd", 0.0))
             height_cmd = torch.full((env_ids_t.numel(),), default_height, dtype=torch.float, device=self.device)
             height_cmd = self._apply_special_mode_height_ranges(env_ids_t, height_cmd)
-            return self._apply_jump_takeoff_permission_height_range(env_ids_t, height_cmd)
+            return height_cmd
 
         h_min = float(height_range[0])
         h_max = float(height_range[1])
@@ -1476,13 +1459,7 @@ class WheellegEnv(DirectRLEnv):
         else:
             height_cmd = torch.empty(env_ids_t.numel(), dtype=torch.float, device=self.device).uniform_(h_min, h_max)
         height_cmd = self._apply_special_mode_height_ranges(env_ids_t, height_cmd)
-        return self._apply_jump_takeoff_permission_height_range(env_ids_t, height_cmd)
-
-    def _get_jump_takeoff_permission_cfg(self) -> dict:
-        return dict(getattr(self.cfg, "jump_takeoff_permission_cfg", {}) or {})
-
-    def _is_jump_takeoff_permission_enabled(self) -> bool:
-        return bool(self._get_jump_takeoff_permission_cfg().get("enabled", False))
+        return height_cmd
 
     def _normalize_permission_range_spec(self, value) -> tuple[tuple[float, float], ...]:
         command_generator = getattr(self, "command_generator", None)
@@ -1496,7 +1473,7 @@ class WheellegEnv(DirectRLEnv):
         ranges = []
         for item in value:
             if not isinstance(item, (tuple, list)) or len(item) != 2:
-                raise ValueError(f"Invalid jump_takeoff_permission range entry: {item!r}")
+                raise ValueError(f"Invalid permission range entry: {item!r}")
             ranges.append((float(item[0]), float(item[1])))
         return tuple(ranges)
 
@@ -1526,101 +1503,6 @@ class WheellegEnv(DirectRLEnv):
                     low, high
                 )
         return samples
-
-    def _is_jump_takeoff_permission_iteration_active(self, cfg: dict) -> bool:
-        start = int(cfg.get("iteration_start", 0))
-        end = int(cfg.get("iteration_end", -1))
-        get_iteration = getattr(self, "_get_training_iteration", None)
-        if callable(get_iteration):
-            iteration = int(get_iteration())
-        else:
-            steps_per_iteration = max(
-                int(cfg.get("steps_per_iteration", getattr(self.cfg, "training_progress_steps_per_iteration", 24))),
-                1,
-            )
-            iteration = max(int(getattr(self, "_training_iteration", 0)), 0)
-            iteration += max(int(getattr(self, "common_step_counter", 0)), 0) // steps_per_iteration
-        return iteration >= start and (end < 0 or iteration < end)
-
-    def _resample_jump_takeoff_permission(self, env_ids: Sequence[int] | torch.Tensor | None) -> None:
-        env_ids_t = self._as_env_ids_tensor(env_ids)
-        if env_ids_t.numel() == 0 or not hasattr(self, "jump_takeoff_permission_mask"):
-            return
-
-        self.jump_takeoff_permission_mask[env_ids_t] = False
-        self.jump_takeoff_permission_lin_vel_x[env_ids_t] = torch.nan
-        self.jump_takeoff_permission_lin_vel_y[env_ids_t] = torch.nan
-        self.jump_takeoff_permission_ang_vel_z[env_ids_t] = torch.nan
-
-        cfg = self._get_jump_takeoff_permission_cfg()
-        if not bool(cfg.get("enabled", False)) or not self._is_jump_takeoff_permission_iteration_active(cfg):
-            return
-
-        rel_envs = max(min(float(cfg.get("rel_envs", 0.0)), 1.0), 0.0)
-        if rel_envs <= 0.0:
-            return
-        selected = torch.rand(env_ids_t.numel(), dtype=torch.float, device=self.device) < rel_envs
-        if not torch.any(selected):
-            return
-
-        selected_env_ids = env_ids_t[selected]
-        self.jump_takeoff_permission_mask[selected_env_ids] = True
-
-        ranges = cfg.get("ranges", None)
-        if ranges is None:
-            return
-        if hasattr(ranges, "lin_vel_x"):
-            lin_vel_x_range = ranges.lin_vel_x
-            lin_vel_y_range = ranges.lin_vel_y
-            ang_vel_z_range = ranges.ang_vel_z
-        else:
-            lin_vel_x_range = ranges.get("lin_vel_x", None)
-            lin_vel_y_range = ranges.get("lin_vel_y", None)
-            ang_vel_z_range = ranges.get("ang_vel_z", None)
-        count = int(selected_env_ids.numel())
-        if lin_vel_x_range is not None:
-            self.jump_takeoff_permission_lin_vel_x[selected_env_ids] = self._sample_permission_range_spec(
-                lin_vel_x_range, count
-            )
-        if lin_vel_y_range is not None:
-            self.jump_takeoff_permission_lin_vel_y[selected_env_ids] = self._sample_permission_range_spec(
-                lin_vel_y_range, count
-            )
-        if ang_vel_z_range is not None:
-            self.jump_takeoff_permission_ang_vel_z[selected_env_ids] = self._sample_permission_range_spec(
-                ang_vel_z_range, count
-            )
-
-    def _apply_jump_takeoff_permission_height_range(
-        self, env_ids: torch.Tensor, height_cmd: torch.Tensor
-    ) -> torch.Tensor:
-        if env_ids.numel() == 0 or not self._is_jump_takeoff_permission_enabled():
-            return height_cmd
-        height_range = self._get_jump_takeoff_permission_cfg().get("height_range", None)
-        if height_range is None or not hasattr(self, "jump_takeoff_permission_mask"):
-            return height_cmd
-        mask = self.jump_takeoff_permission_mask[env_ids]
-        if not torch.any(mask):
-            return height_cmd
-        height_cmd = height_cmd.clone()
-        height_cmd[mask] = self._sample_permission_range_spec(height_range, int(mask.sum().item()))
-        return height_cmd
-
-    def _apply_jump_takeoff_permission_command(self) -> None:
-        if not self._is_jump_takeoff_permission_enabled() or not hasattr(self, "jump_takeoff_permission_mask"):
-            return
-        mask = self.jump_takeoff_permission_mask
-        if not torch.any(mask):
-            return
-        field_specs = (
-            (0, self.jump_takeoff_permission_lin_vel_x),
-            (1, self.jump_takeoff_permission_lin_vel_y),
-            (2, self.jump_takeoff_permission_ang_vel_z),
-        )
-        for command_idx, values in field_specs:
-            field_mask = mask & torch.isfinite(values)
-            if torch.any(field_mask):
-                self.command[field_mask, command_idx] = values[field_mask]
 
     def _clear_predefined_reset_ground_command_override(self, env_ids: Sequence[int] | torch.Tensor) -> None:
         env_ids_t = self._as_env_ids_tensor(env_ids)
@@ -1690,35 +1572,6 @@ class WheellegEnv(DirectRLEnv):
                 ]
         self.command = command
 
-    def _get_special_mode_disable_jump_takeoff_mask(
-        self, env_ids: Sequence[int] | torch.Tensor | None = None
-    ) -> torch.Tensor:
-        env_ids_t = self._as_env_ids_tensor(env_ids)
-        if env_ids_t.numel() == 0:
-            return torch.zeros(0, dtype=torch.bool, device=self.device)
-
-        command_generator = getattr(self, "command_generator", None)
-        special_mode_id = getattr(command_generator, "special_mode_id", None)
-        if command_generator is None or special_mode_id is None:
-            return torch.zeros(env_ids_t.numel(), dtype=torch.bool, device=self.device)
-
-        modes = tuple(getattr(getattr(command_generator, "cfg", None), "special_modes", ()) or ())
-        if len(modes) == 0:
-            return torch.zeros(env_ids_t.numel(), dtype=torch.bool, device=self.device)
-
-        mode_ids = special_mode_id[env_ids_t]
-        disabled = torch.zeros(env_ids_t.numel(), dtype=torch.bool, device=self.device)
-        for mode_idx, mode_cfg in enumerate(modes):
-            if not bool(getattr(mode_cfg, "disable_jump_takeoff", False)):
-                continue
-            disabled |= mode_ids == mode_idx
-        return disabled
-
-    def _get_jump_takeoff_disabled_mask(
-        self, env_ids: Sequence[int] | torch.Tensor | None = None
-    ) -> torch.Tensor:
-        return self._get_special_mode_disable_jump_takeoff_mask(env_ids)
-
     def _apply_special_mode_height_ranges(
         self, env_ids: torch.Tensor, height_cmd: torch.Tensor
     ) -> torch.Tensor:
@@ -1756,46 +1609,6 @@ class WheellegEnv(DirectRLEnv):
                     int(mask.sum().item()), dtype=torch.float, device=self.device
                 ).uniform_(min(h_min, h_max), max(h_min, h_max))
         return height_cmd
-
-    def _request_special_mode_jump_takeoff(self, env_ids: Sequence[int] | torch.Tensor | None) -> None:
-        """Request jump takeoff for envs whose current special mode enables it."""
-        if env_ids is None or not hasattr(self, "jump_takeoff_request"):
-            return
-        env_ids_t = self._as_env_ids_tensor(env_ids)
-        if env_ids_t.numel() == 0:
-            return
-
-        command_generator = getattr(self, "command_generator", None)
-        special_mode_id = getattr(command_generator, "special_mode_id", None)
-        if command_generator is None or special_mode_id is None:
-            self.jump_takeoff_request[env_ids_t] = False
-            return
-
-        modes = tuple(getattr(getattr(command_generator, "cfg", None), "special_modes", ()) or ())
-        mode_ids = special_mode_id[env_ids_t]
-        request_mask = torch.zeros(env_ids_t.numel(), dtype=torch.bool, device=self.device)
-        for mode_idx, mode_cfg in enumerate(modes):
-            if not bool(getattr(mode_cfg, "jump_takeoff_enabled", False)):
-                continue
-            request_mask |= mode_ids == mode_idx
-
-        self.jump_takeoff_request[env_ids_t[~request_mask]] = False
-        if torch.any(request_mask):
-            self.request_jump_takeoff(env_ids_t[request_mask])
-
-    def _force_resample_commands(self, env_ids: Sequence[int] | torch.Tensor | None) -> torch.Tensor:
-        """Resample command-generator outputs immediately for selected environments."""
-        env_ids_t = self._as_env_ids_tensor(env_ids)
-        if env_ids_t.numel() == 0:
-            return env_ids_t
-        self.command_generator.reset(env_ids_t)
-        self._resample_jump_takeoff_permission(env_ids_t)
-        self.command_counter = self.command_generator.command_counter.clone()
-        self.command = self.command_generator.command.clone()
-        self._latch_special_height_wave(env_ids_t)
-        self._resample_height_command_special_modes(env_ids_t)
-        self._apply_jump_takeoff_permission_command()
-        return env_ids_t
 
     def _get_non_heading_axis_aligned_zero_mask(
         self, is_heading_env: torch.Tensor | None
@@ -1863,8 +1676,7 @@ class WheellegEnv(DirectRLEnv):
     def _get_height_reward_target_height(self) -> torch.Tensor:
         """Return the target height used by track_height rewards."""
         target_height = self._get_effective_height_cmd()
-        airborne_cfg = getattr(self.cfg, "airborne_state_machine_cfg", {})
-        wheel_radius = float(airborne_cfg.get("enter", {}).get("wheel_radius", 0.05))
+        wheel_radius = self._get_height_measure_wheel_radius()
         if self._use_leg_length_height() and not bool(
             getattr(self.cfg, "use_vmc_height", False)
         ):
@@ -1902,74 +1714,12 @@ class WheellegEnv(DirectRLEnv):
         return {"ctrl_mode_obs": extra_obs}
 
     def _get_ctrl_mode_obs_raw(self) -> torch.Tensor:
-        enabled = bool(
-            getattr(
-                self.cfg,
-                "ctrl_mode_obs_enabled",
-                getattr(self.cfg, "jump_takeoff_extra_obs_enabled", False),
-            )
-        )
-        if not enabled:
+        if not bool(getattr(self.cfg, "ctrl_mode_obs_enabled", False)):
             return torch.zeros(self.num_envs, 0, dtype=torch.float, device=self.device)
         manager_obs = getattr(self.state_machine_manager, "get_ctrl_mode_obs", None)
         if manager_obs is not None:
-            obs = manager_obs(self)
-            if obs is not None:
-                return obs
-        if not hasattr(self, "jump_takeoff_phase"):
-            return torch.zeros(self.num_envs, 7, dtype=torch.float, device=self.device)
-
-        phase = self.jump_takeoff_phase
-        jump_state = phase != 0
-        airborne_state = getattr(
-            self,
-            "height_reward_airborne_state",
-            torch.zeros(self.num_envs, dtype=torch.bool, device=self.device),
-        )
-        stair_state = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        slope_state = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        recover_state = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        normal_state = ~(jump_state | recover_state | stair_state | slope_state)
-
-        one_hot = torch.zeros(self.num_envs, 5, dtype=torch.float, device=self.device)
-        one_hot[:, 0] = normal_state.float()
-        one_hot[:, 1] = stair_state.float()
-        one_hot[:, 2] = slope_state.float()
-        one_hot[:, 3] = recover_state.float()
-        one_hot[:, 4] = jump_state.float()
-
-        jump_height_target = torch.where(
-            jump_state,
-            getattr(self, "jump_takeoff_ref_target_height", self.jump_takeoff_height_cmd),
-            torch.zeros(self.num_envs, dtype=torch.float, device=self.device),
-        )
-        airborne_duration = getattr(
-            self,
-            "airborne_current_duration",
-            torch.zeros(self.num_envs, dtype=torch.float, device=self.device),
-        )
-        if bool(getattr(self.cfg, "jump_takeoff_state_machine_cfg", {}).get("trajectory", {}).get("enabled", False)):
-            jump_aux = getattr(self, "jump_takeoff_ref_phase", self.jump_takeoff_phase_time)
-        else:
-            jump_aux = self.jump_takeoff_phase_time
-        jump_phase_time = torch.where(phase != 0, jump_aux, airborne_duration)
-        jump_phase_time = torch.where(
-            jump_state,
-            jump_phase_time,
-            torch.zeros_like(jump_phase_time),
-        )
-        return torch.cat(
-            [
-                one_hot,
-                jump_height_target.unsqueeze(-1),
-                jump_phase_time.unsqueeze(-1),
-            ],
-            dim=-1,
-        )
-
-    def _get_jump_takeoff_extra_obs_raw(self) -> torch.Tensor:
-        """Backward-compatible alias for older configs/tools."""
-        return self._get_ctrl_mode_obs_raw()
+            return manager_obs(self)
+        return torch.zeros(self.num_envs, 0, dtype=torch.float, device=self.device)
 
     def _invalidate_step_caches(self) -> None:
         """Invalidate tensors that are identical within one control step."""
@@ -2052,21 +1802,8 @@ class WheellegEnv(DirectRLEnv):
         return root_quat_inv, wheel_pos_b, wheel_pos_heading_b, wheel_lin_vel_b, wheel_lin_vel_heading_b
 
     def _build_state_machine_manager(self) -> WheellegStateMachineManager:
-        """Create the wheelleg-local spin/jump/airborne manager."""
-        return WheellegStateMachineManager.from_env(self)
-
-    def request_jump_takeoff(self, env_ids: torch.Tensor | Sequence[int] | None = None) -> None:
-        """Set the jump-takeoff request flag for selected environments."""
-        if not hasattr(self, "jump_takeoff_request"):
-            return
-        if env_ids is None:
-            self.jump_takeoff_request[:] = True
-            return
-        if not isinstance(env_ids, torch.Tensor):
-            env_ids = torch.tensor(env_ids, dtype=torch.long, device=self.device)
-        else:
-            env_ids = env_ids.to(device=self.device, dtype=torch.long)
-        self.jump_takeoff_request[env_ids] = True
+        """Create the wheelleg-local spin/jump manager."""
+        return WheellegStateMachineManager.from_env(self)#传入self
 
     def trigger_manual_jump(
         self,
@@ -2074,43 +1811,17 @@ class WheellegEnv(DirectRLEnv):
         jump_height: float | None = None,
         env_ids: torch.Tensor | Sequence[int] | None = None,
     ) -> tuple[bool, int]:
-        """Manually request one jump, e.g. from the keyboard Q key.
-
-        The trajectory peak is clamped to the configured peak range so a
-        keyboard default (0.70 m) cannot command an unreachable height for the
-        wheelleg robot.
-        """
-        if not hasattr(self, "jump_takeoff_request"):
-            return False, 0
+        """Activate the reward-driven jump for selected envs (keyboard Q)."""
         machines = getattr(getattr(self, "state_machine_manager", None), "machines", ())
-        if not any(getattr(m, "name", None) == "jump_takeoff" for m in machines):
+        jump_machine = next(
+            (m for m in machines if getattr(m, "name", None) == "jump_takeoff"), None
+        )
+        if jump_machine is None or not hasattr(jump_machine, "activate_manual"):
             return False, 0
-        cfg = getattr(self.cfg, "jump_takeoff_state_machine_cfg", {}) or {}
-        traj = cfg.get("trajectory", {})
-        if jump_height is not None and isinstance(traj, dict):
-            peak = traj.get("peak_height", traj.get("peak_height_range", (0.30, 0.45)))
-            if isinstance(peak, (tuple, list)):
-                lo, hi = float(peak[0]), float(peak[1])
-            else:
-                lo = hi = float(peak)
-            h = max(lo, min(float(jump_height), hi))
-            traj["peak_height"] = h
-            traj["peak_height_range"] = (h, h)
-        self.request_jump_takeoff(env_ids)
-        # Latch a manual request that survives command resampling, which can
-        # clear ``jump_takeoff_request`` before the state machine sees it.
-        manual = getattr(self, "manual_jump_request", None)
-        if manual is not None:
-            if env_ids is None:
-                manual[:] = True
-            else:
-                ids = (
-                    env_ids
-                    if isinstance(env_ids, torch.Tensor)
-                    else torch.tensor(env_ids, dtype=torch.long, device=self.device)
-                )
-                manual[ids.to(device=self.device, dtype=torch.long)] = True
-        return True, int(duration_steps or 1)
+        ok, steps = jump_machine.activate_manual(self, env_ids)
+        if not ok:
+            return False, 0
+        return True, int(duration_steps or steps)
 
     def _get_left_right_leg_joint_pair_indices(self) -> tuple[list[int], list[int]]:
         """Return matching left/right leg joint indices for symmetry rewards."""
@@ -2327,54 +2038,6 @@ class WheellegEnv(DirectRLEnv):
             fill_value=bool(getattr(self.cfg, "reset_heading_axis_aligned_only", False)),
             dtype=torch.bool,
             device=self.device,
-        )
-        self.height_reward_airborne_state = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        self.airborne_force_enter_request = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        self.airborne_wheel_contact_exit_time = torch.zeros(self.num_envs, 2, dtype=torch.float, device=self.device)
-        self.airborne_base_contact_exit_time = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.airborne_state_last_update_step = torch.full(
-            (self.num_envs,), -1, dtype=torch.long, device=self.device
-        )
-        self.airborne_current_duration = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.airborne_max_duration = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_request = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        # Manual (keyboard) jump request.  Kept separate from
-        # ``jump_takeoff_request`` because command resampling can clear the
-        # latter through ``_request_special_mode_jump_takeoff``; the manual flag
-        # is only consumed by the jump state machine on a successful entry.
-        self.manual_jump_request = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        self.jump_takeoff_phase = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
-        self.jump_takeoff_phase_time = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_cooldown_time = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_height_cmd = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_base_height_cmd = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_ref_vel_z = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_ref_release_vel_z = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_push_max_vel_z = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_ref_phase = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_ref_target_height = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_ref_peak_time = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_ref_duration = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_trigger_event = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        self.jump_takeoff_exit_event = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        self.jump_takeoff_push_event = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        self.jump_takeoff_tuck_event = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        self.jump_takeoff_assist_event = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        self.jump_takeoff_episode_trigger_count = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_episode_exit_count = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_episode_assist_count = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_episode_max_height = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_episode_max_vel_z = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_episode_target_peak_height = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        self.jump_takeoff_permission_mask = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        self.jump_takeoff_permission_lin_vel_x = torch.full(
-            (self.num_envs,), torch.nan, dtype=torch.float, device=self.device
-        )
-        self.jump_takeoff_permission_lin_vel_y = torch.full(
-            (self.num_envs,), torch.nan, dtype=torch.float, device=self.device
-        )
-        self.jump_takeoff_permission_ang_vel_z = torch.full(
-            (self.num_envs,), torch.nan, dtype=torch.float, device=self.device
         )
         self.predefined_reset_air_command_limit_remaining_time = torch.zeros(
             self.num_envs, dtype=torch.float, device=self.device
@@ -3280,7 +2943,7 @@ class WheellegEnv(DirectRLEnv):
         obs_height = self._get_observed_height(wheel_pos_b).unsqueeze(-1)
         self.wheel_relative_ground_heights = self._get_wheel_relative_ground_heights_raw()
         
-        self._update_height_reward_airborne_state()
+        self._update_state_machine_observation_state()
         self._update_state_machine_marker()
         if self._is_wheel_forward_scan_enabled():
             self._update_wheel_forward_scan_marker()
@@ -4601,9 +4264,6 @@ class WheellegEnv(DirectRLEnv):
         self._privileged_extra_inertia_body_indices = indices
         return indices
 
-    def _get_robot_physx_view(self):
-        return getattr(self.robot, "root_physx_view", None) or getattr(self.robot, "root_physics_view", None)
-
     def _get_body_masses_tensor(self) -> torch.Tensor | None:
         return torch.as_tensor(self.robot.root_physx_view.get_masses(), dtype=torch.float, device=self.device)
 
@@ -4643,9 +4303,6 @@ class WheellegEnv(DirectRLEnv):
             self.num_envs, 0, dtype=torch.float, device=self.device
         )
 
-    def _get_body_inertias_tensor(self) -> torch.Tensor | None:
-        return torch.as_tensor(self.robot.root_physx_view.get_inertias(), dtype=torch.float, device=self.device)
-
     def _get_body_material_tensor(self) -> torch.Tensor | None:
         return torch.as_tensor(self.robot.root_physx_view.get_material_properties(), dtype=torch.float, device=self.device)
 
@@ -4671,23 +4328,6 @@ class WheellegEnv(DirectRLEnv):
         """This robot has no spring; keep 2 zero dims for state-space compatibility."""
         return torch.zeros(self.num_envs, 2, dtype=torch.float, device=self.device)
 
-    def _get_legacy_priv_latent_obs(self, obs_height: torch.Tensor) -> torch.Tensor:
-        state_dim = int(getattr(self.cfg, "n_state_est", 0) or 0)
-        state_obs = torch.cat(
-            [
-                self.robot.data.root_lin_vel_b * self.cfg.lin_vel_scale,
-                obs_height * self.cfg.height_scale,
-                self._get_legacy_spring_state_obs(),
-            ],
-            dim=-1,
-        )
-        if state_dim > 0:
-            state_obs = self._pad_flat_features(state_obs, state_dim)
-        else:
-            state_obs = torch.zeros(self.num_envs, 0, dtype=torch.float, device=self.device)
-        priv_dim = int(getattr(self.cfg, "n_priv_latent", 0) or 0)
-        return torch.cat([state_obs, self._get_legacy_randomize_params_obs(priv_dim)], dim=-1)
-
     def _compute_uses_legacy_privileged_extra_obs(self) -> bool:
         return (
             bool(getattr(self.cfg, "enable_scan_dot", False))
@@ -4695,26 +4335,6 @@ class WheellegEnv(DirectRLEnv):
             or int(getattr(self.cfg, "n_state_est", 0) or 0) > 4
             or int(getattr(self.cfg, "n_priv_latent", 0) or 0) > 0
         )
-
-    def _uses_legacy_privileged_extra_obs(self) -> bool:
-        return bool(
-            getattr(
-                self,
-                "_legacy_privileged_extra_obs_enabled",
-                self._compute_uses_legacy_privileged_extra_obs(),
-            )
-        )
-
-    def _get_legacy_privileged_extra_obs(self) -> torch.Tensor:
-        extra_obs = torch.cat(
-            [
-                self._get_legacy_spring_state_obs(),
-                self._get_legacy_randomize_params_obs(int(getattr(self.cfg, "n_priv_latent", 0) or 0)),
-                self._get_scan_dot_obs(),
-            ],
-            dim=-1,
-        )
-        return torch.nan_to_num(extra_obs, nan=0.0, posinf=0.0, neginf=0.0)
 
     def _get_critic_history_frame(self) -> torch.Tensor:
         target_dim = int(getattr(self, "_critic_history_frame_dim", 0) or 0)
@@ -5232,21 +4852,6 @@ class WheellegEnv(DirectRLEnv):
         self._invalidate_step_caches()
 
 
-    def _get_randomize_params(self):
-        params_dict = dict()
-        params_dict["joint_stiffness"] = self.robot.data.joint_stiffness
-        params_dict["joint_damping"] = self.robot.data.joint_damping
-        params_dict["joint_armature"] = self.robot.data.joint_armature
-        params_dict["joint_friction_coeff"] = self.robot.data.joint_friction_coeff
-        params_dict["root_com_pos_w"] = self.robot.data.root_com_pos_w
-        params_dict["root_com_quat_w"] = self.robot.data.root_com_quat_w
-        params_dict["body_com_pos_w"] = self.robot.data.body_com_pos_w
-        params_dict["body_com_quat_w"] = self.robot.data.body_com_quat_w
-        params_dict["body_inertias"] = self.robot.root_physics_view.get_inertias() # [env,bodies,9]
-        params_dict["body_masses"] = self.robot.root_physics_view.get_masses() # [env,bodies,1]
-        params_dict["body_properties"] = self.robot.root_physics_view.get_material_porperties() # [env,bodies,3], static/dynamic friction, restitution
-        return params_dict
-
     def _range_pair_as_float(self, range_pair, default=(0.0, 0.0)) -> tuple[float, float]:
         if range_pair is None:
             return float(default[0]), float(default[1])
@@ -5559,11 +5164,9 @@ class WheellegEnv(DirectRLEnv):
         # resample height command
         resample_env_ids = (command_counter > self.command_counter).nonzero().flatten()
         if len(resample_env_ids) > 0:
-            self._resample_jump_takeoff_permission(resample_env_ids)
             self.height_cmd[resample_env_ids] = self._sample_height_command(resample_env_ids)
             self._latch_special_height_wave(resample_env_ids)
             self._resample_height_command_special_modes(resample_env_ids)
-            self._request_special_mode_jump_takeoff(resample_env_ids)
             # 在启用了“按轴对齐 reset 朝向”的 env 中，把 command generator 的 heading target 同步成 reset 后的机器人朝向
             self._sync_heading_command_target_to_reset_heading(resample_env_ids)
         self.command_counter = command_counter.clone()
@@ -5571,7 +5174,6 @@ class WheellegEnv(DirectRLEnv):
 
     def _on_command_updated(self) -> None:
         """Hook for command post-processing."""
-        self._apply_jump_takeoff_permission_command()
         is_heading_env = getattr(self.command_generator, "is_heading_env", None)
         non_heading_mask = self._get_non_heading_axis_aligned_zero_mask(is_heading_env)
         if torch.any(non_heading_mask):
@@ -5590,20 +5192,6 @@ class WheellegEnv(DirectRLEnv):
     def _after_state_machine_command_updated(self) -> None:
         """Hook for final command overrides after state-machine updates."""
         pass
-
-    def _value_constrain(self,tar,cur,c_value):
-        up_constrain_idx = torch.nonzero((tar-cur)>abs(c_value))
-        low_constrain_idx = torch.nonzero((tar-cur)<-abs(c_value))
-        tar[up_constrain_idx] = cur[up_constrain_idx] + abs(c_value)
-        tar[low_constrain_idx] = cur[low_constrain_idx] - abs(c_value)
-        return tar
-
-    def _init_episode_length(self, init_s: float | int | torch.Tensor) -> torch.Tensor:
-        """将秒数转换为 control 步数，支持 float 或 tensor 输入。"""
-        dt_dec = self.cfg.sim.dt * self.cfg.decimation
-        if isinstance(init_s, torch.Tensor):
-            return torch.floor(init_s / dt_dec).to(device=self.device, dtype=torch.long)
-        return torch.floor(torch.tensor(init_s / dt_dec, device=self.device)).long()
 
     def _update_ground_height_estimate(self):
         """使用RayCaster估计地面高度。"""

@@ -128,7 +128,7 @@ class StepUpStateMachine(WheellegStateMachineBase):
         resolved_indices = marker_indices
         resolved_priorities = priorities
 
-        # step_up marker 优先级高于 airborne，表示正在执行台阶辅助。
+        # step_up marker 优先级高于其他状态，表示正在执行台阶辅助。
         step_up_state_index = state_name_to_index.get("step_up")
         if step_up_state_index is not None:
             step_up_priority = 20

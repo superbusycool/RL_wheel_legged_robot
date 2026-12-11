@@ -169,7 +169,7 @@ class WheellegBaseEnvCfg(DirectRLEnvCfg):
     termination_duration_enabled: bool = False
     termination_duration_steps: int = 1
     action_space = 6
-    observation_space = 28
+    observation_space = 32
     state_space = 32
     value_space = 1
     reset_heading_axis_aligned_only: bool = False
@@ -206,34 +206,6 @@ class WheellegBaseEnvCfg(DirectRLEnvCfg):
     reset_heading_target_terminate_enabled: bool = False
     reset_heading_target_terminate_threshold_deg: float = 2.0
     enable_state_machines: bool = True#是否开启状态机
-    #腾空状态机
-    airborne_state_machine_cfg: dict = field(default_factory=lambda: {
-        "enabled": False,
-        "enter": {
-            "wheel_radius": 0.1,
-            "body_height_threshold": 0.3,
-            "wheel_clearance_threshold": 0.03,
-        },
-        "target_height": {
-            "bias": 0.0,
-            "max": None,
-        },
-        "exit": {
-            "wheel_contact_force_threshold": 1.0,
-            "wheel_contact_duration_s": 0.1,
-            "base_contact_force_threshold": 5.0,
-            "base_contact_duration_s": 0.05,
-            "max_duration_s": None,
-        },
-        "reward_scales": {
-            "undesired_contact": 50.0,
-            "flat_orientation_y": 1.0,
-            "flat_orientation_x": 1.0,
-            "wheel_motor_z_axis_align_exp": 1.0,
-            "wheel_motor_z_axis_align_exp_tight": 1.0,
-        },
-        "reward_additions": {},
-    })
     #射线扫描配置，用于检测前方障碍物和台阶
     wheel_forward_scan_cfg: dict = field(default_factory=lambda: {
         "enabled": False,
@@ -461,7 +433,7 @@ class WheellegFlatBaseEnvCfg(WheellegBaseEnvCfg):
     lin_vel_xy_soft_sigma = 1.0
     lin_vel_xy_tight_sigma = 0.01
     lin_vel_xy_torlarance_gap = 0.5
-    lin_vel_xy_square_sigma = 0.25
+    lin_vel_xy_square_sigma = 1.0
     high_speed_pen_sigma = 1.0
     ang_vel_err_constraint = None
     ang_vel_z_sigma = 0.25
@@ -472,7 +444,7 @@ class WheellegFlatBaseEnvCfg(WheellegBaseEnvCfg):
     height_err_constraint = None
     height_sigma = 0.01
     height_soft_sigma = 0.1
-    height_tight_sigma = 0.001
+    height_tight_sigma = 0.003
     height_square_sigma = 5.
     height_l1_sigma = 2.
     height_tanh_sigma = 0.02
@@ -520,7 +492,7 @@ class WheellegFlatBaseEnvCfg(WheellegBaseEnvCfg):
     vel_height_gate_tracker_sigma: float = 0.02
     # 高度跟随奖励门控：只有接近水平时高度 tracking 奖励才高
     height_upright_gate_enabled: bool = True
-    height_upright_gate_sigma: float = 0.5
+    height_upright_gate_sigma: float = 0.8
     stand_still_deadzone_enabled: bool = True
     stand_still_deadzone_threshold: float = 0.2
     rewards = OrderedDict(
@@ -537,7 +509,7 @@ class WheellegFlatBaseEnvCfg(WheellegBaseEnvCfg):
         # wheel_vel = -5.0e-7,
         joint_torque = -1e-5,
         wheel_power = -1e-4,
-        lin_vel_z = -0.5,
+        lin_vel_z = -0.1,
         # lin_vel_z_exp = 0.5,
         ang_vel_xy = -0.05,
         action_rate = -0.01,
@@ -725,7 +697,7 @@ class WheellegFlatEnvCfg(WheellegFlatBaseEnvCfg):
     commands = mdp.UniformVelocityCommandCfg(
         asset_name="robot",
         resampling_time_range=(5.0, 10.0),
-        rel_standing_envs=0.1,
+        rel_standing_envs=0.2,
         rel_heading_envs=0.0,
         heading_command=False,
         debug_vis=False,
@@ -746,29 +718,28 @@ class WheellegFlatEnvCfg(WheellegFlatBaseEnvCfg):
         # regularization
         joint_torque=-1e-5,
         wheel_power=-1e-4,
-        lin_vel_z=-0.5,
+        lin_vel_z=-0.2,
         ang_vel_xy=-0.05,
-        action_rate=-0.01,
-        action_smoothness=-0.05,
+        action_rate=-0.02,
+        action_smoothness=-0.1,
         # orientation
         flat_orientation_y=-1.0,
         flat_orientation_y_v=-1.0,
         flat_orientation_x_v=-1.0,
         # velocity tracking
         track_lin_vel_xy=1.0,
-        track_lin_vel_xy_tight=0.2,
+        track_lin_vel_xy_tight=0.05,
         track_lin_vel_xy_huge_gap=-1.0,
         track_lin_vel_xy_square=-1.0,
-        track_ang_vel_z=0.5,
+        track_ang_vel_z=1.0,
         track_ang_vel_z_square=-1.0,
         # height / leg length
-        track_height_exp=0.7,
-        track_height_exp_soft=0.0,
-        track_height_exp_tight=0.3,
+        track_height_exp=1.0,
+        track_height_exp_soft=0.0,#误差严格程度
+        track_height_exp_tight=0.1,
         track_height_exp_both_wheels_contact=0.0,
-        # disabled V14-specific terms
         wheel_motor_z_axis_align_exp=0.1,
-        wheel_motor_z_axis_align_exp_tight=0.1,
+        wheel_motor_z_axis_align_exp_tight=0.02,
         no_fork=-1.0,
         no_fork_z=-2.5,
         # contact safety
@@ -779,129 +750,207 @@ class WheellegFlatEnvCfg(WheellegFlatBaseEnvCfg):
     events = WheellegEventCfg()
     curriculum = WheellegCurriculumCfg()
 
-
 @configclass
-class WheellegMultiSkillEnvCfg(WheellegFlatEnvCfg):
-    """Superset task: flat movement + spin + jump + airborne landing."""
+class wheellegjumpEnvCfg(WheellegFlatEnvCfg):
+    """Reward-driven jump task (Fudan template, no phase machine).
+
+    Jump behaviour is learned purely from rewards: flight detection comes from
+    wheel contact forces, and the policy is rewarded for air time, upward
+    velocity, flight height, leg tuck / push-off extension and leg symmetry.
+    """
 
     enable_state_machines = True
     ctrl_mode_obs_enabled = True
-    ctrl_mode_obs_dim = 7
+    ctrl_mode_obs_dim = 4
     ctrl_mode_obs_layout = (
         "normal",
         "spin",
         "jump",
-        "airborne",
-        "recover",
         "height_target",
-        "state_time",
     )
-    num_single_obs = 35
-    num_single_privileged_obs = 39
-    state_space = 39
+    num_single_obs = 32
+    num_single_privileged_obs = 36
+    state_space = 36
 
-    spin_state_machine_cfg = dict(
-        enabled=True,
-        prob=0.15,
-        speed_range=(2.5 * torch.pi, 3.5 * torch.pi),
-    )
+    # Jumping needs more tilt tolerance than plain walking.
+    termination_roll_deg = 60.0
+    termination_pitch_deg = 60.0
+    # Fudan template resets from the default standing pose on the ground.
+    use_vmc_random_start = False
+    use_joint_vel_random_start = False
+
     jump_takeoff_state_machine_cfg = dict(
         enabled=True,
+        mode="reward",
+        # Target body height reward (reachable for this robot).
+        jump_height_target=0.45,
+        # VMC virtual leg length targets.
+        leg_length_tuck=0.12,
+        leg_length_extend=0.30,
+        leg_length_crouch=0.15,
+        leg_length_land=0.28,
+        crouch_vz_threshold=-0.05,
+        land_vz_threshold=-0.1,
+        # Wheel contact force threshold for flight detection [N].
+        contact_force_threshold=1.0,
+        jump_height_sigma=0.15,
+        leg_air_tuck_sigma=0.10,
+        leg_land_tuck_sigma=0.10,
+        leg_extend_sigma=0.10,
+        leg_crouch_sigma=0.10,
+        leg_land_extend_sigma=0.10,
+        # theta0 is ~ -pi/2 when the virtual leg points straight down.
+        theta0_vertical=-torch.pi/2,
+    )
+
+    rewards = OrderedDict(
+        # velocity / yaw tracking
+        track_lin_vel_xy=1.0,
+        track_ang_vel_z=1.0,
+        # orientation and regularization
+        flat_orientation_y=-1.0,
+        flat_orientation_y_v=-1.0,
+        flat_orientation_x_v=-1.0,
+        ang_vel_xy=-0.1,
+        action_rate=-0.04,
+        joint_torque=-5e-5,
+        undesired_contact=-1.0,
+        # reward-driven jump shaping (weights follow the Fudan template)
+        jump_flight=0.30,
+        jump_line_z=8.0,
+        jump_height=6.0,
+        jump_leg_crouch=2.0,
+        jump_leg_air_tuck=1.7,
+        jump_leg_land_extend=1.5,
+        jump_takeoff_extend=1.5,
+        jump_air_time_bonus=1.0,
+        jump_vel_z_bonus=4.0,
+        leg_symmetry=-8.0,
+        jump_theta_zero=-2.0,
+    )
+
+
+@configclass
+class WheellegMultiSkillEnvCfg(WheellegFlatEnvCfg):
+    """Superset task: flat walking + reward-driven jump.
+
+    The policy sees a ``jump`` flag in the ctrl-mode observation.  Jump rewards
+    are gated by that flag, while height / vertical-velocity rewards are relaxed
+    during the jump so they do not fight the takeoff and tuck motion.
+    """
+
+    enable_state_machines = True
+    ctrl_mode_obs_enabled = True
+    ctrl_mode_obs_dim = 4
+    ctrl_mode_obs_layout = (
+        "normal",
+        "spin",
+        "jump",
+        "height_target",
+    )
+    num_single_obs = 32
+    num_single_privileged_obs = 36
+    state_space = 36
+
+    termination_roll_deg = 80.0
+    termination_pitch_deg = 80.0
+    # Fudan template resets from the default standing pose on the ground.
+    use_vmc_random_start = False
+    use_joint_vel_random_start = False
+
+    jump_takeoff_state_machine_cfg = dict(
+        enabled=True,
+        mode="reward",
         trigger=dict(
             mode="random",
-            rate_per_s=0.30,
-            min_episode_time_s=0.10,
-            require_tracking=False,
+            rate_per_s=0.5,
+            min_episode_time_s=0.1,
+            cooldown_s=2.0,#冷却时间
+            max_active_s=2.5,
+            require_ground=True,
         ),
-        trajectory=dict(
-            enabled=True,
-            peak_height_range=(0.30, 0.45),
-            # Preload (crouch) before the explosive extension.  Without it the
-            # push command often starts from an already-extended walking pose
-            # and produces no stroke.
-            preload_time_s=0.15,
-            push_start_height=0.20,
-            release_height=0.30,
-            gravity=9.81,
-            tuck_start_height=0.30,
-            tuck_start_time_offset_s=0.05,
-            tuck_wheel_air_margin=0.03,
-            use_fixed_phase_duration=False,
+        jump_height_target=0.45,
+        leg_length_tuck=0.12,
+        leg_length_extend=0.30,
+        leg_length_crouch=0.15,
+        leg_length_land=0.28,
+        crouch_vz_threshold=-0.05,
+        land_vz_threshold=-0.2,
+        crouch_tolerance=0.02,
+        crouch_timeout_s=1.0,
+        push_timeout_s=0.6,
+        tuck_timeout_s=0.8,
+        contact_force_threshold=1.0,
+        jump_height_sigma=0.15,
+        leg_air_tuck_sigma=0.10,
+        leg_land_tuck_sigma=0.10,
+        leg_extend_sigma=0.10,
+        leg_crouch_sigma=0.10,
+        leg_land_extend_sigma=0.10,
+        theta0_vertical=-torch.pi/2,
+        # During a jump, keep track_height_exp at full strength: it now tracks
+        # the phase-specific leg-length command (crouch/push/tuck/land), which
+        # is exactly what drives the canonical jump sequence.  Only the
+        # vertical-velocity penalty is relaxed so the body is allowed to rise.
+        flat_reward_scale_during_jump=dict(
+            track_height_exp=1.0,
+            track_height_exp_tight=0.0,
+            track_height_exp_both_wheels_contact=0.0,
+            lin_vel_z=0.1,
         ),
-        assist=dict(enabled=False),
-        # Reduce the vertical-velocity penalty while the jump machine is active.
-        reward_scales={"lin_vel_z": 0.1},
-        reward_additions={},
-        # PUSH-only shaping: reward upward velocity after the preload crouch.
-        push=dict(
-            reward_additions={
-                "jump_vel_z": {"type": "takeoff_vel_z", "max": 2.0},
-            }
-        ),
-        preload_height=0.14,
-        push_height=0.32,
-        tuck_height=0.20,
-        air_reset_prob=0.30,
-        air_reset_height=(0.24, 0.42),
     )
 
     def __post_init__(self):
         super().__post_init__()
         self.rewards = OrderedDict(self.rewards)
-        # Spin needs a stronger yaw-rate tracking signal.
-        self.rewards["track_ang_vel_z"] = 0.8
-        self.rewards["track_ang_vel_z_square"] = -1.0
-        # Upward-velocity shaping added by the jump state machine during PUSH.
-        self.rewards["jump_vel_z"] = 0.5
-        # Landing-trajectory tracking shaping (airborne reward additions).
-        self.rewards["landing_height"] = 0.5
-        self.rewards["landing_vel_z"] = 0.5
-        # Enable the ported airborne machine for landing/retraction shaping.
-        self.airborne_state_machine_cfg = dict(self.airborne_state_machine_cfg)
-        self.airborne_state_machine_cfg["enabled"] = True
-        enter_cfg = dict(self.airborne_state_machine_cfg.get("enter", {}))
-        enter_cfg.setdefault("wheel_radius", 0.1)
-        # The wheelleg body is much lower than the wheelbipe: standing root
-        # height is ~0.17 m, so 0.30 m was unreachable and airborne never
-        # triggered.  Lower the entry threshold to match the extension range.
-        enter_cfg["body_height_threshold"] = 0.23
-        self.airborne_state_machine_cfg["enter"] = enter_cfg
-        # Do not clamp/override the jump height command while airborne: the
-        # jump machine already drives preload/push/tuck heights explicitly.
-        target_height_cfg = dict(self.airborne_state_machine_cfg.get("target_height", {}))
-        target_height_cfg["enabled"] = False
-        self.airborne_state_machine_cfg["target_height"] = target_height_cfg
-        # Landing trajectory: the upstream project's post-contact absorption,
-        # planned in root-z-above-ground (body height) units.  The reward
-        # reference is switched to the same metric while the trajectory runs.
-        # The wheelleg stands much lower than the wheelbipe (~0.15-0.17 m root
-        # height), so the landing target is lowered to 0.12 m; the trigger
-        # margin then requires the body to be above 0.14 m at contact, which
-        # leaves ~2-4 cm of leg stroke to absorb.
-        self.airborne_state_machine_cfg["landing_trajectory"] = dict(
-            enabled=True,
-            start_wheel_contact_duration_s=0.02,
-            target_height=0.12,
-            end_vel_z=0.0,
-            min_height_margin=0.02,
-            min_down_vel=0.2,
-            duration_s=0.30,
-            max_abs_acc=30.0,
+        # Align the always-on terms with the Fudan jump task.
+        self.rewards.update(
+            OrderedDict(
+                track_lin_vel_xy=2.0,
+                track_ang_vel_z=1.0,
+                ang_vel_xy=-0.1,
+                action_rate=-0.04,
+                action_smoothness=-0.03,
+                joint_torque=-5e-5,
+                wheel_power=0.0,
+                undesired_contact=-1.0,
+                flat_orientation_y=0.0,
+                flat_orientation_y_v=0.0,
+                flat_orientation_x_v=0.0,
+                track_lin_vel_xy_tight=0.0,
+                track_lin_vel_xy_huge_gap=0.0,
+                track_lin_vel_xy_square=0.0,
+                track_ang_vel_z_square=-1.0,
+                no_fork=0.0,
+                no_fork_z=0.0,
+                wheel_motor_z_axis_align_exp=0.0,
+                wheel_motor_z_axis_align_exp_tight=0.0,
+                # Fudan orientation / tracking-enhance terms (always active).
+                fudan_orientation=-25.0,
+                lin_vel_enhance=1.0,
+            )
         )
-        # The trajectory is cleared as soon as airborne exits, so the exit
-        # contact timer must be at least as long as the trajectory duration.
-        exit_cfg = dict(self.airborne_state_machine_cfg.get("exit", {}))
-        exit_cfg["wheel_contact_duration_s"] = 0.30
-        self.airborne_state_machine_cfg["exit"] = exit_cfg
-        self.airborne_state_machine_cfg["reward_additions"] = dict(
-            landing_height={"type": "landing_traj_height_exp", "sigma": 0.01},
-            landing_vel_z={"type": "landing_traj_vel_z_exp", "sigma": 0.25},
+        self.rewards.update(
+            OrderedDict(
+                jump_flight=0.30,
+                jump_line_z=8.0,
+                jump_height=6.0,
+                jump_leg_crouch=1.0,#起跳前下蹲
+                jump_leg_air_tuck=1.7,#空中收腿
+                jump_leg_land_extend=1.5,#下落时伸腿
+                jump_takeoff_extend=1.5,
+                jump_air_time_bonus=1.0,
+                jump_vel_z_bonus=4.0,
+                leg_symmetry=-8.0,
+                jump_theta_zero=-2.0,
+                jump_crouch_vel_penalty=-5.0,
+            )
         )
 
 
 @configclass
 class WheellegMultiSkillPlayEnvCfg(WheellegMultiSkillEnvCfg):
-    """Play/evaluation config for the superset wheelleg task."""
+    """Play/evaluation config: keyboard walking, Q to trigger a jump."""
 
     play = True
     episode_length_s = 20.0
@@ -910,40 +959,42 @@ class WheellegMultiSkillPlayEnvCfg(WheellegMultiSkillEnvCfg):
     curriculum = None
     use_vmc_random_start = False
     use_joint_vel_random_start = False
-    # Keep play deterministic: keyboard/command controls the motion; no
-    # random spin/jump/air reset.
-    spin_state_machine_cfg = dict(
-        enabled=True,
-        prob=0.0,
-        speed_range=(2.5 * torch.pi, 3.5 * torch.pi),
-    )
+
     jump_takeoff_state_machine_cfg = dict(
         enabled=True,
-        trigger=dict(mode="flag", min_episode_time_s=0.0),
-        # Must stay enabled: the training superset task uses the trajectory
-        # phase machine, and the policy observation feeds ``jump_takeoff_ref_phase``
-        # (normalized 0..1) only when this is True.  Disabling it here would both
-        # stop the Q key phase transition and change the observation layout.
-        trajectory=dict(
-            enabled=True,
-            peak_height_range=(0.30, 0.45),
-            preload_time_s=0.15,
-            push_start_height=0.20,
-            release_height=0.30,
-            gravity=9.81,
-            tuck_start_height=0.30,
-            tuck_start_time_offset_s=0.05,
-            tuck_wheel_air_margin=0.03,
-            use_fixed_phase_duration=False,
+        mode="reward",
+        trigger=dict(
+            mode="flag",
+            min_episode_time_s=0.0,
+            cooldown_s=0.0,
+            max_active_s=3.0,
+            require_ground=True,
         ),
-        assist=dict(enabled=False),
-        reward_scales={},
-        reward_additions={},
-        preload_height=0.14,
-        push_height=0.32,
-        tuck_height=0.20,
-        air_reset_prob=0.0,
-        air_reset_height=(0.24, 0.42),
+        jump_height_target=0.45,
+        leg_length_tuck=0.12,
+        leg_length_extend=0.30,
+        leg_length_crouch=0.15,
+        leg_length_land=0.28,
+        crouch_vz_threshold=-0.05,
+        land_vz_threshold=-0.2,
+        crouch_tolerance=0.02,
+        crouch_timeout_s=1.0,
+        push_timeout_s=0.6,
+        tuck_timeout_s=0.8,
+        contact_force_threshold=1.0,
+        jump_height_sigma=0.15,
+        leg_air_tuck_sigma=0.10,
+        leg_land_tuck_sigma=0.10,
+        leg_extend_sigma=0.10,
+        leg_crouch_sigma=0.10,
+        leg_land_extend_sigma=0.10,
+        theta0_vertical=-torch.pi/2,
+        flat_reward_scale_during_jump=dict(
+            track_height_exp=0.1,
+            track_height_exp_tight=0.0,
+            track_height_exp_both_wheels_contact=0.0,
+            lin_vel_z=0.1,
+        ),
     )
 
 

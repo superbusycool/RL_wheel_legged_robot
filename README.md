@@ -359,7 +359,15 @@ cd /media/superchen/superrobot/SOUTH_TIGGER/wheeled-legged_RL
   --task=Robotics-Wheelleg-MultiSkill-v0 \
   --num_envs=1024 \
   --max_iterations=5000 \
-  --run_name multiskill_v1 \
+  --headless
+  --run_name fudan_superset_v1
+  -------------------------------------------继续训训练
+  python scripts/rsl_rl/train.py \
+  --task=Robotics-Wheelleg-MultiSkill-v0 \
+  --num_envs=1024 \
+  --max_iterations=5000 \
+  --checkpoint=logs/rsl_rl/wheelleg_flat_direct/2026-12-06_19-11-49_multiskill_v4_landing_body_1000/model_999.pt \
+  --resume_training \
   --headless
 ```
 ### play
@@ -373,7 +381,7 @@ cd /media/superchen/superrobot/SOUTH_TIGGER/wheeled-legged_RL
   python scripts/rsl_rl/play.py \
   --task=Robotics-Wheelleg-MultiSkill-Play-v0 \
   --num_envs=1 \
-  --checkpoint=logs/rsl_rl/wheelleg_flat_direct/<时间戳>_multiskill_v1/model_<N>.pt \
+  --checkpoint=logs/rsl_rl/wheelleg_flat_direct/2026-12-08_13-59-06/model_4999.pt \
   --keyboard
 ```
 ### vmc_test
